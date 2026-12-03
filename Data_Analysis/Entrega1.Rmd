@@ -1,0 +1,243 @@
+---
+title: "Pr1"
+author: "Daniel Navarro"
+date: "2024-11-03"
+output:
+  pdf_document: default
+  html_document:
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+
+### Pretratamiento y Análisis con bootstrap.
+
+a)	A partir del valor semilla (2 últimas cifras de tu DNI) ejecuta esta función para obtener un conjunto de datos simulados. Además simula valores perdidos con la función `SimuNAs`.
+
+```{r eval = TRUE}
+source("SimuGenes_2024.R")
+out = SimuGenes(seed=37)
+data = out$Data
+group = out$Group
+time = out$Time
+dim(data)
+datasinNA = data
+data = SimuNAs(data)
+```
+b)	Detecta los valores perdidos. Si hay casos (filas) con 4 ó más missings elimínalos. Para el resto planteamos dos tratamientos:
+
+  - A: Sustitución por la mediana.
+  - B: Sustitución por los 5 vecinos más similares.
+ 
+  Evalúa las dos opciones, con alguna medida de error, comparándolos con los valores originales (disponibles en `datasinNA`). Escoge la solución que proporciona menores diferencias para continuar con los siguientes apartados.
+
+```{r eval = TRUE}
+missing_values <- is.na(data)
+
+missing_per_row <- rowSums(is.na(data))
+
+data_clean <- data[missing_per_row < 4,]
+
+library(DMwR2)
+
+data_clean <- as.data.frame(data_clean)
+
+data_mediana <- centralImputation(data_clean)
+
+data_vecinos <- knnImputation(data_clean, k=5)
+
+missing_positions <- is.na(data_clean)
+
+row_with_4_or_more_na <- which(missing_per_row >= 4)
+
+datasinNAnew = datasinNA[-row_with_4_or_more_na,]
+
+original_values <- datasinNAnew[missing_positions]
+
+imputed_values_mediana <- data_mediana[missing_positions]
+imputed_values_vecinos <- data_vecinos[missing_positions]
+
+mse_mediana <- mean((original_values - imputed_values_mediana) ^2)
+mse_vecinos <- mean((original_values - imputed_values_vecinos) ^2)
+
+mse_mediana
+
+mse_vecinos
+```
+
+
+He visto que habían 2 filas con 4 o más missings y las he eliminado. Posteriormente he creado
+dos conjuntos de datos rellenando los missings con los tratamientos solicitados, para sacar
+cuál era el que tenía errores más pequeños he usado el RSME. Pero me he encontrado con el
+problema de que el conjunto inicial tenía dos filas más, así que para poder comparar he eliminado
+las dos filas que había eliminado. Después he sacado el RSME y he comparado para ver cuál tenía
+el error más pequeño, llegando a que el KNN. Ambos tienen un error pequeño, pero el KNN
+es 10 veces menor.
+
+He tenido que hacer una validación para KNN porque me daba problemas, aunque lo he comprobado y ya
+no tenía ningún NA.
+
+
+c) A cada gen (fila de la matriz) aplica un test de la t de Student para obtener el p-valor asociado al test de diferencia de medias entre los dos tratamientos. Selecciona los casos cuyo p-valor ajustado con método fdr no supera el umbral 0.05.
+
+```{r}
+
+data_final <- data_vecinos
+# Aplicar el test de t de Student a cada fila (gen) entre los dos tratamientos
+p_values <- apply(data_final, 1, function(row) {
+  t.test(row ~ group)$p.value  # Usar el grupo como variable de tratamiento
+})
+
+# Ajustar los p-valores con el método FDR
+p_adjusted <- p.adjust(p_values, method = "fdr")
+
+# Seleccionar los casos cuyo p-valor ajustado sea menor a 0.05
+significant_genes <- which(p_adjusted < 0.05)
+
+# Extraer las filas correspondientes a los genes significativos
+data_significant <- data_final[significant_genes, ]
+
+# Mostrar resultados
+cat("Número de genes significativos:", length(significant_genes), "\n")
+#print(data_significant)  # Datos de los genes seleccionados
+
+```
+
+He usado el conjunto de datos de KNN seleccionado previamente. He aplicado el t.test usando el
+grupo como variable explicativa y al final he llegado a que hay 31 genes que son significativos.
+
+
+d) Considera la matriz traspuesta de los casos seleccionados en el apartado anterior. Teniendo en cuenta que todos los genes (variables) tienen rangos similares, haz un boxplot agregado por tratamientos, es decir: boxplot(t(data.sel) ~ group). ¿Qué se observa? Repite el gráfico por tiempo y combinando group:time y comenta los resultados. Recuerda que `time` y `group` han de ser factores.
+
+```{r}
+#Nos aseguramos de que son factores
+group <- as.factor(group)
+time <- as.factor(time)
+
+# Seleccionar la matriz traspuesta de los datos de genes significativos
+data_sel_transposed <- t(data_significant)
+
+# Boxplot por tratamientos
+boxplot(data_sel_transposed ~ group, main = "Boxplot por tratamiento", 
+        xlab = "Tratamiento", ylab = "Expresión génica")
+
+# Boxplot por tiempo
+boxplot(data_sel_transposed ~ time, main = "Boxplot por tiempo",
+        xlab = "Tiempo", ylab = "Expresión génica")
+
+# Crear una variable combinada para group:time
+group_time <- interaction(group, time)
+
+# Boxplot combinado por tratamiento y tiempo
+boxplot(data_sel_transposed ~ group_time, main = "Boxplot por tratamiento y tiempo",
+        xlab = "Tratamiento:Tiempo", ylab = "Expresión génica", las = 2)
+
+```
+
+En el primer boxplot se puede ver que hay una diferencia significativa entre los bloques, esto indicaría
+que el tratamiento Tr está afectando a la expresión genética de los pacientes mucho más que el de Control,
+que parece no tener prácticamente efecto. Con los siguientes se puede
+apreciar que este efecto aumenta cuanto más tiempo dura el tratamiento. Aunque en el tiempo 2 ya se 
+pueden ver algunos efectos similares al tiempo 3 la media es ostensiblemente más baja. Además a tiempo 1
+los efectos son prácticamente nulos.Sin embargo en el tercer bosstrap se ve con claridad que el 
+tratamiento de Control no tiene prácticamente efectos en ningún tiempo, a diferencia del Tr que si
+que aprecia cambios significativos.
+Con estos datos y si estos efectos son perjudiciales para el sujeto sería recomendable no superar
+el tiempo 1 de exposición al tratamiento Tr. Aunque se podría calibrar en función de cada caso.
+
+
+e) A partir del gen con menor fdr detectado, aplica bootstrap con el paquete boot para estimar un IC al 95\% para la diferencia de medias de expresión entre los dos tratamientos. Para ello sigue los siguientes pasos.
+* Define la siguiente función:
+
+```{r}
+library(boot)
+
+# Paso 1: Obtener los p-valores correspondientes a los genes válidos
+# Usamos los p-valores correspondientes a las filas válidas en `data_significant`
+p_values_valid <- p_values[complete.cases(data_significant)]
+
+# Paso 2: Seleccionar el gen con el FDR más bajo entre los genes válidos
+gen_index_valid <- which.min(p.adjust(p_values_valid, method = "fdr"))
+gen_data <- as.numeric(data_final[gen_index_valid, ])
+
+# Paso 3: Definir la función difmean para el bootstrap
+difmean <- function(data, indices, g) {
+  d <- data[indices]
+  g <- as.factor(g[indices])
+  return(mean(d[g == levels(g)[1]], na.rm = TRUE) - mean(d[g == levels(g)[2]], na.rm = TRUE))
+}
+
+# Convertir `group` a factor si no lo es
+group <- as.factor(group)
+
+# Paso 4: Aplicar bootstrap al gen seleccionado
+set.seed(123)  # Para reproducibilidad
+boot_result <- boot(data = gen_data, statistic = function(data, indices) difmean(data, indices, group), R = 1000)
+
+# Obtener IC del 95% usando el método percentil
+boot_ci <- boot.ci(boot_result, type = "perc")
+
+# Mostrar los resultados del intervalo de confianza del bootstrap
+cat("Intervalo de confianza del 95% usando bootstrap para la diferencia de medias:\n")
+print(boot_ci)
+
+# Paso 5: Comparar con t.test
+t_test_result <- t.test(gen_data ~ group)
+cat("Intervalo de confianza del 95% usando t.test:\n")
+print(t_test_result$conf.int)
+
+```
+* Aplica la función ´boot´ al gen escogido.
+* Compara los resultados con los obtenidos con la función t.test para el mismo nivel de significación.
+
+No se aprecian grandes diferencias entre ambos IC, niveles de 10^-2 de diferencia.
+
+f) A partir del gen con menor fdr detectado, aplica bootstrap para calcular un intervalo de confianza al 95\% para el ratio de varianzas entre los dos tratamientos. Para ello tendrás que definir una función adecuada y seguir los pasos del apartado anterior.
+
+```{r}
+# Paso 1: Obtener los p-valores correspondientes a los genes válidos
+# Usamos los p-valores correspondientes a las filas válidas en `data_significant`
+p_values_valid <- p_values[complete.cases(data_significant)]
+
+# Paso 2: Seleccionar el gen con el FDR más bajo entre los genes válidos
+gen_index_valid <- which.min(p.adjust(p_values_valid, method = "fdr"))
+gen_data <- as.numeric(data_final[gen_index_valid, ])
+
+# Paso 3: Definir la función para el bootstrap que calcula el ratio de varianzas
+var_ratio <- function(data, indices, g) {
+  d <- data[indices]
+  g <- as.factor(g[indices])
+  # Calcular la varianza de cada grupo
+  var_group_1 <- var(d[g == levels(g)[1]], na.rm = TRUE)
+  var_group_2 <- var(d[g == levels(g)[2]], na.rm = TRUE)
+  # Calcular el ratio de varianzas
+  return(var_group_1 / var_group_2)
+}
+
+# Convertir `group` a factor si no lo es
+group <- as.factor(group)
+
+# Paso 4: Aplicar bootstrap al gen seleccionado
+set.seed(123)  # Para reproducibilidad
+boot_result_var_ratio <- boot(data = gen_data, statistic = function(data, indices) var_ratio(data, indices, group), R = 1000)
+
+# Obtener IC del 95% usando el método percentil
+boot_ci_var_ratio <- boot.ci(boot_result_var_ratio, type = "perc")
+
+# Mostrar los resultados del intervalo de confianza del bootstrap para el ratio de varianzas
+cat("Intervalo de confianza del 95% usando bootstrap para el ratio de varianzas:\n")
+print(boot_ci_var_ratio)
+
+```
+
+Este resultado con la varianza prácticamente nula implica que la varianza del segundo grupo
+es muy superior a la del primero. Esto tiene sentido con el bootstrap analizado previamente
+para grupos, donde se podía ver con claridad que el primero( grupo de Control) no tenía
+ninguna variación, mientras que el segundo si que aumentaba con respecto al tiempo.
+
+
+
